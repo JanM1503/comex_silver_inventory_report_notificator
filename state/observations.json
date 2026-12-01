@@ -1,9 +1,9 @@
 {
   "last_seen": {
-    "report_date": "2026-11-27",
-    "hash": "273eb1e3f69ee6c5ccf119433f6b354c06ec7ced0b4ee670d03f7a622e975954"
+    "report_date": "2026-11-30",
+    "hash": "4b2375d9e1743188236b1d51345ebbb05f314dfc6c7798462a327b162a50e3e8"
   },
-  "last_probe_utc": "2026-11-30T13:21:50Z",
+  "last_probe_utc": "2026-12-01T04:08:41Z",
   "events": [
     {
       "kind": "new_report",
@@ -228,6 +228,13 @@
       "detected_utc": "2026-11-28T00:40:46Z",
       "lower_utc": "2026-11-27T03:33:10Z",
       "last_modified_utc": "2026-11-27T19:04:08Z"
+    },
+    {
+      "kind": "new_report",
+      "report_date": "2026-11-30",
+      "detected_utc": "2026-12-01T04:08:41Z",
+      "lower_utc": "2026-11-30T13:21:50Z",
+      "last_modified_utc": "2026-11-30T20:04:25Z"
     }
   ],
   "learning_announced": true
