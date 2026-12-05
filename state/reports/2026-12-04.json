@@ -1,0 +1,36 @@
+{
+  "report_date": "2026-12-04",
+  "detected_utc": "2026-12-05T02:01:31Z",
+  "last_modified_utc": "2026-12-04T20:03:51Z",
+  "sha256": "82fb8fa372f757211f3a7eac1c873520779dad0a3bf8897272d4bf1994e6fb20",
+  "unit": "troy_oz",
+  "inventory": {
+    "Total": {
+      "previous": 314209713.7243,
+      "current": 313348361.67321,
+      "change": -861352.0510900021,
+      "change_percent": -0.2741328525081138
+    },
+    "Eligible": {
+      "previous": 226040112.4034,
+      "current": 230634587.30431005,
+      "change": 4594474.90091005,
+      "change_percent": 2.032592734120823
+    },
+    "Registered": {
+      "previous": 88169601.3209,
+      "current": 82713774.36889997,
+      "change": -5455826.952000022,
+      "change_percent": -6.187877534052948
+    }
+  },
+  "title": "COMEX Silber, Report 04.12.2026",
+  "body": "Total: ▼ -0.27% (-861.4K oz), jetzt 313.35M oz\nEligible: ▲ +2.03% (+4.59M oz), jetzt 230.63M oz\nRegistered: ▼ -6.19% (-5.46M oz), jetzt 82.71M oz\nErkannt um 03:01 Uhr Schweizer Zeit",
+  "delivery": {
+    "status": "accepted",
+    "attempts": 1,
+    "ntfy_id": "EDpnOWClGqjc",
+    "accepted_utc": "2026-12-05T02:01:31Z",
+    "last_attempt_utc": "2026-12-05T02:01:31Z"
+  }
+}
