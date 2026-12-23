@@ -1,17 +1,10 @@
 {
   "last_seen": {
-    "report_date": "2026-12-22",
-    "hash": "e0151fc4bd986a4b9a3c71d32d8d83611c2a0fea8588e4997021f4c0a1fe72a9"
+    "report_date": "2026-12-23",
+    "hash": "6e2b48cf376051efa898946dfd51500ab70fd185bd7cc2b79659b1bbc3499986"
   },
-  "last_probe_utc": "2026-12-23T17:50:04Z",
+  "last_probe_utc": "2026-12-23T22:47:22Z",
   "events": [
-    {
-      "kind": "new_report",
-      "report_date": "2026-10-23",
-      "detected_utc": "2026-10-23T19:08:50Z",
-      "lower_utc": "2026-10-23T15:00:21Z",
-      "last_modified_utc": "2026-10-23T19:05:25Z"
-    },
     {
       "kind": "new_report",
       "report_date": "2026-10-26",
@@ -284,6 +277,13 @@
       "detected_utc": "2026-12-22T23:28:57Z",
       "lower_utc": "2026-12-22T18:12:04Z",
       "last_modified_utc": "2026-12-22T20:03:06Z"
+    },
+    {
+      "kind": "new_report",
+      "report_date": "2026-12-23",
+      "detected_utc": "2026-12-23T22:47:22Z",
+      "lower_utc": "2026-12-23T17:50:04Z",
+      "last_modified_utc": "2026-12-23T20:02:36Z"
     }
   ],
   "learning_announced": true
