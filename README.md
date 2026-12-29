@@ -15,13 +15,23 @@ zum Vortag und aktuelle Menge in Feinunzen.
 
 ## Betrieb
 
-Der Zeitplan ist Minute 07 und 37 jeder Stunde in UTC, an allen Tagen.
-GitHub Actions bietet keine garantierte Ausfuehrungszeit. Jeder
-tatsaechliche Lauf ruft CME ab, auch ausserhalb der ueblichen
-Publikationszeit und an Feiertagen. Das fruehere erlernte Zeitfenster
-darf keine Abfragen mehr unterdruecken. Es gibt keine Meldung fuer ein
-unveraendertes Berichtsdatum. Bei voruebergehenden Abruffehlern wird
-nach 30, 90 und 180 Sekunden erneut versucht.
+An Werktagen wird CME fix ab **21:05 Uhr Schweizer Zeit** abgefragt, dann jede
+Minute bis 21:45 Uhr, bis der heutige Report da und gemeldet ist. Der Push
+enthaelt die Zahlen und die Excel-Datei als Anhang (ntfy.sh loescht Anhaenge nach
+einigen Stunden; der Knopf "Excel bei CME" oeffnet die jeweils aktuelle Datei).
+
+GitHub Actions startet geplante Laeufe oft Stunden zu spaet. Darum gibt es viele
+Startversuche; ein Lauf, der hoechstens 5 Stunden vor 21:05 Uhr beginnt, wartet
+im Job bis zur genauen Zeit. Startet GitHub in diesen 5 Stunden keinen Lauf,
+kommt die Meldung erst mit dem naechsten Lauf. Fuer garantierte Puenktlichkeit
+kann ein externer Dienst den Workflow kurz vor 21:05 Uhr per `workflow_dispatch`
+starten; er wartet dann ebenfalls.
+
+Jeder Lauf fragt CME ausserdem sofort beim Start ab und holt verspaetete
+Reports nach, auch nachts und am Wochenende. Ein Berichtsdatum wird nur einmal
+gemeldet. In den Wochen, in denen nur die USA oder nur die Schweiz die Uhr
+umgestellt hat, erscheint der Report meist gegen 20:05 Uhr; gemeldet wird er
+trotzdem spaetestens um 21:05 Uhr, sofern ein Lauf wartet.
 
 Der Workflow verwendet den aktuellen Stand von main und eine gemeinsame
 Concurrency-Gruppe; der Zustand wird auch nach einem fehlgeschlagenen
@@ -73,6 +83,7 @@ python silver_alert.py --file Silver_stocks.xls
 
 Live-Aufrufe benoetigen `NTFY_TOPIC` und veraendern lokale State-Dateien.
 Sie sollten nicht parallel zu GitHub Actions ausgefuehrt werden.
-`--once` (auch Standard ohne Parameter) fragt CME einmal erfolgreich ab
-und bearbeitet ausstehende Meldungen; `--test-push` prueft den Versand
+`--once` (auch Standard ohne Parameter) fragt CME sofort ab und bearbeitet
+ausstehende Meldungen; `--wait` wartet bis 21:05 Uhr, `--poll` fragt danach
+minuetlich ab; `--test-push` prueft den Versand
 mit einer klar gekennzeichneten Testmeldung.

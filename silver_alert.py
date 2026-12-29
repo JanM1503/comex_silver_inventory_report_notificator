@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """COMEX Silber: jeden Abruf archivieren, neue Reports per ntfy melden.
 
-Jeder Start fragt CME ab, unabhaengig vom Wochentag und der Uhrzeit.
+Jeder Start fragt CME sofort ab (holt Verpasstes nach). Mit --wait wartet der
+Lauf an Werktagen bis 21:05 Uhr Schweizer Zeit; --poll fragt dann minuetlich ab.
 Fehlgeschlagene Nachrichten bleiben im lokalen Reportarchiv ausstehend.
 """
 import argparse
@@ -14,7 +15,8 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
+from email.header import Header
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -43,6 +45,11 @@ ROWS = [
 
 KEEP = 40  # Begrenzung nur der Beobachtungen, nicht des Reportarchivs
 RETRY_DELAYS = (30, 90, 180)
+
+TARGET = dtime(21, 5)             # feste Abfragezeit, Schweizer Zeit
+POLL_EVERY = 60                   # Sekunden zwischen den Abfragen ab TARGET
+POLL_FOR = timedelta(minutes=40)  # danach uebernehmen die normalen Laeufe
+MAX_WAIT = timedelta(hours=5)     # GitHub beendet Jobs nach 6 Stunden
 
 
 # ---------------------------------------------------------------- Zeit, austauschbar fuer Tests
@@ -77,6 +84,7 @@ class Report:
     data: dict  # Name -> (Vortag, heute)
     digest: str
     last_modified: "datetime | None"
+    raw: "bytes | None" = None
 
 
 BROWSER_HEADERS = {
@@ -171,7 +179,7 @@ def fetch_report() -> Report:
             lm_dt = parsedate_to_datetime(lm).astimezone(UTC)
         except (TypeError, ValueError):
             lm_dt = None
-    return Report(report_date, data, hashlib.sha256(raw).hexdigest(), lm_dt)
+    return Report(report_date, data, hashlib.sha256(raw).hexdigest(), lm_dt, raw)
 
 
 # ---------------------------------------------------------------- Nachricht
@@ -200,13 +208,30 @@ def build_message(report_date, data, detected=None):
     return title, "\n".join(lines)
 
 
-def send_ntfy(topic: str, title: str, body: str) -> str:
-    """Gibt ausschliesslich die Nachrichten-ID des Servers zurueck."""
+def _header(text: str) -> str:
+    """Kopfzeilen sind ASCII; ntfy versteht RFC 2047 fuer Umlaute und Pfeile."""
+    return text if text.isascii() else Header(text, "utf-8", maxlinelen=10**6).encode()
+
+
+def send_ntfy(topic: str, title: str, body: str, attachment=None) -> str:
+    """Gibt ausschliesslich die Nachrichten-ID des Servers zurueck.
+
+    attachment: optional (Dateiname, Bytes); der Text geht dann als Kopfzeile mit.
+    """
+    headers = {
+        "Title": _header(title),
+        "Tags": "bar_chart",
+        "Actions": f"view, Excel bei CME, {URL}",
+    }
+    payload = body.encode("utf-8")
+    if attachment is not None:
+        headers["Filename"], payload = attachment
+        headers["Message"] = _header(body.replace("\n", "\\n"))
     req = urllib.request.Request(
         f"{NTFY_SERVER}/{topic}",
-        data=body.encode("utf-8"),
-        method="POST",
-        headers={"Title": title, "Tags": "bar_chart"},
+        data=payload,
+        method="PUT" if attachment is not None else "POST",
+        headers=headers,
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
         try:
@@ -337,7 +362,18 @@ def archive_report(rep: Report, detected: datetime) -> None:
     log(f"Report archiviert: {rep.report_date} ({entry['delivery']['status']})")
 
 
-def publish_pending(topic: str) -> bool:
+def send_report(topic: str, title: str, body: str, digest: str, rep) -> str:
+    """Mit Excel-Anhang, falls die Datei noch vorliegt; sonst nur Text."""
+    if rep is not None and rep.raw and rep.digest == digest:
+        try:
+            name = f"Silver_stocks_{rep.report_date.isoformat()}.xls"
+            return send_ntfy(topic, title, body, (name, rep.raw))
+        except (OSError, ValueError):
+            log("Versand mit Excel-Anhang nicht bestaetigt, sende nur Text.")
+    return send_ntfy(topic, title, body)
+
+
+def publish_pending(topic: str, rep=None) -> bool:
     # Auch bei CME-Ausfall werden bereits archivierte Meldungen erneut versucht.
     # Datumsgerechte Reihenfolge, kein Ueberspringen eines fehlgeschlagenen Versands.
     for path in sorted(REPORT_DIR.glob("????-??-??.json")):
@@ -353,7 +389,7 @@ def publish_pending(topic: str) -> bool:
         delivery["last_attempt_utc"] = iso(_now())
         write_json(path, entry)
         try:
-            msg_id = send_ntfy(topic, entry["title"], entry["body"])
+            msg_id = send_report(topic, entry["title"], entry["body"], entry["sha256"], rep)
         except (OSError, ValueError):
             # Keine URL, kein Topic und kein unbereinigter Antwortinhalt im oeffentlichen Log.
             delivery["last_error"] = "ntfy publish not confirmed"
@@ -379,24 +415,87 @@ def fetch_with_retry() -> Report:
             _sleep(RETRY_DELAYS[attempt])
 
 
-def run_session(topic: str, once: bool = False) -> int:
-    # --once bleibt kompatibel: jetzt ist jeder regulaere Lauf eine kurze Sitzung.
+def process(rep: Report) -> None:
     obs = load_obs()
-    fetch_ok = True
+    detected = _now()
+    archive_report(rep, detected)
+    kind = register(obs, rep, detected)
+    obs["last_probe_utc"] = iso(detected)
+    save_obs(obs)
+    lm = iso(rep.last_modified) if rep.last_modified else "nicht angegeben"
+    log(f"CME: Report {rep.report_date}, {kind}, Last-Modified: {lm}")
+
+
+def run_session(topic: str) -> int:
+    """Sofortige Abfrage; versendet auch frueher Verpasstes."""
+    rep = None
     try:
         rep = fetch_with_retry()
     except (OSError, ValueError):
-        fetch_ok = False
+        pass
     else:
-        detected = _now()
-        archive_report(rep, detected)
-        kind = register(obs, rep, detected)
-        obs["last_probe_utc"] = iso(detected)
-        save_obs(obs)
-        lm = iso(rep.last_modified) if rep.last_modified else "nicht angegeben"
-        log(f"CME: Report {rep.report_date}, {kind}, Last-Modified: {lm}")
-    sent_ok = publish_pending(topic)
-    return 0 if fetch_ok and sent_ok else 1
+        process(rep)
+    sent_ok = publish_pending(topic, rep)
+    return 0 if rep is not None and sent_ok else 1
+
+
+# ---------------------------------------------------------------- Abendabfrage um 21:05 Uhr
+def target_today(now: datetime) -> datetime:
+    return datetime.combine(now.astimezone(ZURICH).date(), TARGET, ZURICH).astimezone(UTC)
+
+
+def evening_due(now: datetime) -> bool:
+    """Werktag, heutiger Report fehlt noch und 21:05 Uhr ist nah genug."""
+    today = now.astimezone(ZURICH).date()
+    last = notified_date()
+    if today.weekday() >= 5 or (last is not None and last >= today):
+        return False
+    target = target_today(now)
+    return target - MAX_WAIT <= now < target + POLL_FOR
+
+
+def wait_for_target() -> bool:
+    """Wartet bis 21:05 Uhr. False, wenn heute nichts abzuwarten ist."""
+    now = _now()
+    if not evening_due(now):
+        log("Keine Abendabfrage in diesem Lauf.")
+        return False
+    target = target_today(now)
+    log(f"Warte bis {fmt_ch(target)} Uhr Schweizer Zeit.")
+    while (left := (target - _now()).total_seconds()) > 0:
+        _sleep(min(left, 300))
+    return True
+
+
+def poll_evening(topic: str) -> int:
+    """Fragt ab 21:05 Uhr minuetlich ab, bis der heutige Report gemeldet ist."""
+    if not evening_due(_now()):
+        log("Der heutige Report ist bereits gemeldet.")
+        return 0
+    today = _now().astimezone(ZURICH).date()
+    end = target_today(_now()) + POLL_FOR
+    reached = False
+    while True:
+        rep = None
+        try:
+            rep = fetch_report()
+            reached = True
+        except (OSError, ValueError) as exc:
+            log(f"CME-Abruf fehlgeschlagen: {exc}")
+        else:
+            last_seen = load_obs()["last_seen"]
+            if last_seen is None or last_seen["hash"] != rep.digest:
+                process(rep)
+            else:
+                log(f"{fmt_ch(_now())} Uhr: noch Report {rep.report_date}")
+        sent_ok = publish_pending(topic, rep)
+        last = notified_date()
+        if sent_ok and last is not None and last >= today:
+            return 0
+        if _now() + timedelta(seconds=POLL_EVERY) >= end:
+            log("Heute kein neuer Report (Feiertag oder Verspaetung). Spaetere Laeufe holen ihn nach.")
+            return 0 if reached and sent_ok else 1
+        _sleep(POLL_EVERY)
 
 
 def test_push(topic: str) -> int:
@@ -408,7 +507,7 @@ def test_push(topic: str) -> int:
     entry = snapshot(rep, _now())
     title = "TEST - " + entry["title"]
     try:
-        msg_id = send_ntfy(topic, title, entry["body"])
+        msg_id = send_report(topic, title, entry["body"], entry["sha256"], rep)
     except (OSError, ValueError):
         log("Test fehlgeschlagen: ntfy-Versand nicht bestaetigt")
         return 1
@@ -427,7 +526,9 @@ def test_push(topic: str) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--file", help="lokale xls Datei nur anzeigen")
-    ap.add_argument("--once", action="store_true", help="einmaliger regulaerer Abruf")
+    ap.add_argument("--once", action="store_true", help="sofortiger Abruf (Standard)")
+    ap.add_argument("--wait", action="store_true", help="bis 21:05 Uhr Schweizer Zeit warten")
+    ap.add_argument("--poll", action="store_true", help="ab 21:05 Uhr minuetlich abfragen")
     ap.add_argument("--test-push", action="store_true", help="aktuellen Report als Test senden")
     args = ap.parse_args()
     if args.file:
@@ -440,13 +541,21 @@ def main() -> int:
         print(title)
         print(body)
         return 0
+    if args.wait:
+        due = wait_for_target()
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                fh.write(f"due={'true' if due else 'false'}\n")
+        return 0
     topic = os.environ.get("NTFY_TOPIC", "").strip()
     if not topic:
         print("NTFY_TOPIC ist nicht gesetzt.", file=sys.stderr)
         return 1
     if args.test_push:
         return test_push(topic)
-    return run_session(topic, once=args.once)
+    if args.poll:
+        return poll_evening(topic)
+    return run_session(topic)
 
 
 if __name__ == "__main__":

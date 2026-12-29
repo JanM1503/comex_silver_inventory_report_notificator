@@ -2,7 +2,11 @@ name: Silver Alert
 
 on:
   schedule:
-    - cron: "7,37 * * * *"
+    # GitHub startet geplante Laeufe oft Stunden zu spaet oder gar nicht. Darum
+    # viele Startversuche am Nachmittag: der erste Lauf wartet selbst bis 21:05
+    # Uhr Schweizer Zeit. Die uebrigen Laeufe holen verpasste Reports nach.
+    - cron: "4,14,24,34,44,54 14-20 * * 1-5"
+    - cron: "17,47 * * * *"
   workflow_dispatch:
     inputs:
       test_push:
@@ -42,10 +46,13 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: silver-alert
+      # Handstarts und Tests nicht hinter einem wartenden Lauf einreihen.
+      group: silver-alert-${{ github.event_name == 'schedule' && 'zeitplan' || 'manuell' }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 355
+    env:
+      TEST_PUSH: ${{ github.event_name == 'push' || inputs.test_push || false }}
     steps:
       # Immer den aktuellen main-Zustand auschecken, nicht den alten Schedule-SHA.
       - uses: actions/checkout@v4
@@ -62,7 +69,6 @@ jobs:
         id: report
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
-          TEST_PUSH: ${{ github.event_name == 'push' || inputs.test_push }}
         run: |
           if [ "$TEST_PUSH" = "true" ]; then
             python silver_alert.py --test-push
@@ -72,7 +78,33 @@ jobs:
       - name: Zustand speichern
         if: always() && (steps.report.outcome == 'success' || steps.report.outcome == 'failure')
         run: |
-          [ -d state ] || exit 0
+          git config user.name "silver-alert"
+          git config user.email "silver-alert@users.noreply.github.com"
+          git add state
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git commit -m "Beobachtung gespeichert"
+          if ! git push origin HEAD:main; then
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+      - name: Bis 21:05 Uhr Schweizer Zeit warten
+        id: wait
+        if: always() && steps.report.outcome != 'skipped' && env.TEST_PUSH != 'true'
+        run: python silver_alert.py --wait
+      - name: Abendabfrage ab 21:05 Uhr
+        id: poll
+        if: always() && steps.wait.outputs.due == 'true'
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          # Zustand uebernehmen, falls inzwischen ein Handstart gemeldet hat.
+          git pull --rebase origin main
+          python silver_alert.py --poll
+      - name: Abendzustand speichern
+        if: always() && (steps.poll.outcome == 'success' || steps.poll.outcome == 'failure')
+        run: |
           git config user.name "silver-alert"
           git config user.email "silver-alert@users.noreply.github.com"
           git add state

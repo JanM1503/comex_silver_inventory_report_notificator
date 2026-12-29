@@ -124,6 +124,72 @@ class ReliabilityTests(unittest.TestCase):
             send.assert_not_called()
         self.assertEqual(app.notified_date(), self.rep.report_date)
 
+    # ------------------------------------------------ Abendabfrage
+    def clock(self, *utc):
+        self.now = datetime(*utc, tzinfo=timezone.utc)
+
+        def sleep(seconds):
+            self.now += app.timedelta(seconds=seconds)
+        app._sleep.side_effect = sleep
+
+    def test_waits_until_2105_swiss_time_winter_and_summer(self):
+        self.clock(2026, 12, 29, 16, 0)
+        self.assertTrue(app.wait_for_target())
+        self.assertEqual(self.now, datetime(2026, 12, 29, 20, 5, tzinfo=timezone.utc))
+        self.clock(2026, 7, 1, 16, 0)
+        self.assertTrue(app.wait_for_target())
+        self.assertEqual(self.now, datetime(2026, 7, 1, 19, 5, tzinfo=timezone.utc))
+
+    def test_no_wait_on_weekend_too_early_too_late_or_done(self):
+        for utc in ((2026, 12, 26, 19, 0), (2026, 12, 29, 15, 0), (2026, 12, 29, 20, 45)):
+            self.clock(*utc)
+            self.assertFalse(app.wait_for_target())
+        self.clock(2026, 12, 29, 19, 0)
+        app.mark_notified(date(2026, 12, 29))
+        self.assertFalse(app.wait_for_target())
+        app._sleep.assert_not_called()
+
+    def test_poll_until_new_report(self):
+        old = app.Report(date(2026, 12, 28), self.rep.data, "old", None, b"old")
+        new = app.Report(date(2026, 12, 29), self.rep.data, "new", None, b"new")
+        app.mark_notified(old.report_date)
+        self.clock(2026, 12, 29, 20, 5)
+        with patch.object(app, "fetch_report", side_effect=[old, OSError("403"), old, new]), patch.object(app, "send_ntfy", return_value="id") as send:
+            self.assertEqual(app.poll_evening("topic"), 0)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[3], ("Silver_stocks_2026-12-29.xls", b"new"))
+        self.assertEqual(self.now, datetime(2026, 12, 29, 20, 8, tzinfo=timezone.utc))
+
+    def test_poll_ends_quietly_on_holiday(self):
+        old = app.Report(date(2026, 12, 24), self.rep.data, "old", None, b"old")
+        app.mark_notified(old.report_date)
+        self.clock(2026, 12, 25, 20, 5)
+        with patch.object(app, "fetch_report", return_value=old), patch.object(app, "send_ntfy") as send:
+            self.assertEqual(app.poll_evening("topic"), 0)
+            send.assert_not_called()
+        self.assertLess(self.now, datetime(2026, 12, 25, 20, 45, tzinfo=timezone.utc))
+
+    def test_attachment_failure_falls_back_to_text(self):
+        self.rep.raw = b"xls"
+        with patch.object(app, "fetch_report", return_value=self.rep), patch.object(app, "send_ntfy", side_effect=[OSError("413"), "text-id"]) as send:
+            self.assertEqual(app.run_session("topic"), 0)
+            self.assertEqual(len(send.call_args_list[1].args), 3)
+        self.assertEqual(self.entry()["delivery"]["ntfy_id"], "text-id")
+
+    def test_attachment_request_headers(self):
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = b'{"id":"x"}'
+        with patch.object(app.urllib.request, "urlopen", return_value=response) as op:
+            app.send_ntfy("topic", "Titel", "A ▲\nB ▼", ("a.xls", b"xls"))
+        req = op.call_args.args[0]
+        self.assertEqual((req.data, req.get_method()), (b"xls", "PUT"))
+        msg = req.get_header("Message")
+        self.assertTrue(msg.isascii() and "\n" not in msg)
+        from email.header import decode_header, make_header
+        self.assertEqual(str(make_header(decode_header(msg))), "A ▲\\nB ▼")
+
 
 if __name__ == "__main__":
     unittest.main()
